@@ -97,7 +97,7 @@ test("refresh prints credentials and writes no legacy file", { timeout: 15_000 }
   const creds = join(dir, "credentials.json");
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ accessToken: "new-access", refreshToken: "new-refresh" }));
+    res.end(JSON.stringify({ access_token: "new-access" }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -113,7 +113,7 @@ test("refresh prints credentials and writes no legacy file", { timeout: 15_000 }
         ...process.env,
         MAKI_CURSOR_REFRESH: "old-refresh",
         MAKI_CURSOR_CREDENTIALS: creds,
-        CURSOR_REFRESH_URL: `http://127.0.0.1:${port}/refresh`,
+        CURSOR_OAUTH_TOKEN_URL: `http://127.0.0.1:${port}/oauth/token`,
       },
     });
     // A hung CLI must not outlive the test timeout and hold the runner open.
@@ -127,7 +127,9 @@ test("refresh prints credentials and writes no legacy file", { timeout: 15_000 }
     assert.equal(code, 0, stderr);
     const parsed = JSON.parse(stdout) as { access: string; refresh: string; expires: number };
     assert.equal(parsed.access, "new-access");
-    assert.equal(parsed.refresh, "new-refresh");
+    // The browser refresh response carries no new refresh token; Cursor's IDE
+    // stores the new access token as both, so the next renewal uses it.
+    assert.equal(parsed.refresh, "new-access");
     assert.equal(typeof parsed.expires, "number");
     assert.equal(existsSync(creds), false);
   } finally {

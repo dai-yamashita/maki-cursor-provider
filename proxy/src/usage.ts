@@ -1,7 +1,18 @@
 /** Decodes `DashboardService/GetCurrentPeriodUsage` and turns it into the
  * check the proxy applies before forwarding a run: the included API spend and
  * remaining bonus credits gate the non-auto models Cursor exposes. */
+import { resolveClientVersion } from "./client-version.ts";
+import { cursorApiBase, cursorHeaders } from "./cursor-http.ts";
 import { readMessage, type WireField } from "./proto-wire.ts";
+
+export type IncludedUsagePeriod = "weekly" | "monthly";
+
+export interface UsagePlanInfo {
+  planName?: string;
+  includedUsagePeriod?: IncludedUsagePeriod | null;
+  includedUsageResetsAt?: string | null;
+  billingCycleEnd?: string | null;
+}
 
 export interface UsageSnapshot {
   apiExhausted: boolean;
@@ -16,6 +27,9 @@ export interface UsageSnapshot {
   displayMessage: string;
   namedModelMessage: string;
   autoBucketModels: ReadonlySet<string>;
+  planName?: string;
+  includedUsagePeriod?: IncludedUsagePeriod | null;
+  includedUsageResetsAt?: string | null;
 }
 
 const WIRE_VARINT = 0;
@@ -147,6 +161,192 @@ export function decodeCurrentPeriodUsage(payload: Uint8Array): UsageSnapshot | n
   }
 }
 
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function timestampValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+    const date = Date.parse(value);
+    if (!Number.isNaN(date)) return date;
+  }
+  return null;
+}
+
+/** Current `GetCurrentPeriodUsage` Connect JSON (Cursor 2026.12). */
+export function decodeCurrentPeriodUsageJson(raw: unknown): UsageSnapshot | null {
+  const root = recordValue(raw);
+  const plan = recordValue(root?.planUsage);
+  if (!root || !plan) return null;
+
+  const limitCents = numberValue(plan.limit) ?? 0;
+  const remainingCents = numberValue(plan.remaining) ?? 0;
+  const remainingBonusRaw = numberValue(plan.remainingBonus);
+  const remainingBonusCents = remainingBonusRaw ?? 0;
+  const totalSpendCents =
+    numberValue(plan.totalSpend) ??
+    numberValue(plan.includedSpend) ??
+    (limitCents > 0 ? Math.max(0, limitCents - remainingCents) : 0);
+  const apiPercentUsed = numberValue(plan.apiPercentUsed);
+  const autoPercentUsed = numberValue(plan.autoPercentUsed);
+  const totalPercentUsed = numberValue(plan.totalPercentUsed);
+
+  const autoBucketModels = new Set<string>();
+  if (Array.isArray(root.autoBucketModels)) {
+    for (const model of root.autoBucketModels) {
+      if (typeof model === "string" && model.length > 0) autoBucketModels.add(model);
+    }
+  }
+
+  const apiExhausted =
+    apiPercentUsed !== null
+      ? apiPercentUsed >= 100
+      : limitCents > 0 && remainingCents <= 0 && remainingBonusCents <= 0;
+  const resetAt = isoFromMillis(timestampValue(root.billingCycleEnd));
+
+  return {
+    apiExhausted,
+    apiPercentUsed,
+    autoPercentUsed,
+    totalPercentUsed,
+    limitCents,
+    totalSpendCents,
+    remainingCents,
+    remainingBonusCents,
+    resetAt,
+    displayMessage: stringValueOf(root.displayMessage),
+    namedModelMessage:
+      stringValueOf(root.namedModelSelectedDisplayMessage) ||
+      stringValueOf(root.namedModelMessage),
+    autoBucketModels,
+    planName: "",
+    includedUsagePeriod: null,
+    includedUsageResetsAt: null,
+  };
+}
+
+function stringValueOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** Current `GetPlanInfo` Connect JSON. */
+export function decodePlanInfoJson(raw: unknown): UsagePlanInfo | null {
+  const plan = recordValue(recordValue(raw)?.planInfo);
+  if (!plan) return null;
+  const rawPeriod = plan.includedUsagePeriod;
+  let includedUsagePeriod: IncludedUsagePeriod | null = null;
+  if (typeof rawPeriod === "string") {
+    const upper = rawPeriod.toUpperCase();
+    if (upper.endsWith("WEEKLY")) includedUsagePeriod = "weekly";
+    else if (upper.endsWith("MONTHLY")) includedUsagePeriod = "monthly";
+  } else if (typeof rawPeriod === "number") {
+    if (rawPeriod === 2) includedUsagePeriod = "weekly";
+    else if (rawPeriod === 1) includedUsagePeriod = "monthly";
+  }
+  return {
+    planName: stringValueOf(plan.planName).trim(),
+    includedUsagePeriod,
+    includedUsageResetsAt: isoFromMillis(
+      timestampValue(plan.includedUsageResetsAt) ?? timestampValue(plan.billingCycleEnd),
+    ),
+    billingCycleEnd: isoFromMillis(timestampValue(plan.billingCycleEnd)),
+  };
+}
+
+/** Apply the plan period to the included-usage gate. */
+export function applyPlanInfo(
+  snapshot: UsageSnapshot,
+  plan: UsagePlanInfo | null,
+): UsageSnapshot {
+  if (!plan) return snapshot;
+  const next: UsageSnapshot = {
+    ...snapshot,
+    planName: plan.planName ?? snapshot.planName,
+    includedUsagePeriod: plan.includedUsagePeriod ?? snapshot.includedUsagePeriod,
+    includedUsageResetsAt: plan.includedUsageResetsAt ?? snapshot.includedUsageResetsAt,
+  };
+  const percent =
+    plan.includedUsagePeriod === "weekly"
+      ? snapshot.totalPercentUsed
+      : plan.includedUsagePeriod === "monthly"
+        ? snapshot.apiPercentUsed
+        : null;
+  if (percent !== null) next.apiExhausted = percent >= 100;
+  if (plan.includedUsagePeriod === "weekly" && plan.includedUsageResetsAt) {
+    next.resetAt = plan.includedUsageResetsAt;
+  }
+  return next;
+}
+
+async function postDashboardJson(
+  accessToken: string,
+  method: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const response = await fetchImpl(
+      `${cursorApiBase().replace(/\/+$/, "")}/aiserver.v1.DashboardService/${method}`,
+      {
+        method: "POST",
+        headers: cursorHeaders(accessToken, resolveClientVersion()),
+        body: "{}",
+        signal: controller.signal,
+        redirect: "manual",
+      },
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchCurrentPeriodUsage(
+  accessToken: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<UsageSnapshot | null> {
+  const raw = await postDashboardJson(
+    accessToken,
+    "GetCurrentPeriodUsage",
+    options.fetchImpl ?? fetch,
+    options.timeoutMs ?? 10_000,
+  );
+  return raw === null ? null : decodeCurrentPeriodUsageJson(raw);
+}
+
+export async function fetchPlanInfo(
+  accessToken: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<UsagePlanInfo | null> {
+  const raw = await postDashboardJson(
+    accessToken,
+    "GetPlanInfo",
+    options.fetchImpl ?? fetch,
+    options.timeoutMs ?? 10_000,
+  );
+  return raw === null ? null : decodePlanInfoJson(raw);
+}
+
 let current: UsageSnapshot | null = null;
 
 export function setUsageSnapshot(snapshot: UsageSnapshot | null): void {
@@ -182,11 +382,16 @@ function alternatives(snapshot: UsageSnapshot): string[] {
 }
 
 export function quotaMessage(pickerId: string, wireModelId: string, snapshot: UsageSnapshot): string {
-  const percent = snapshot.apiPercentUsed ?? 100;
+  const percent =
+    snapshot.includedUsagePeriod === "weekly"
+      ? (snapshot.totalPercentUsed ?? snapshot.apiPercentUsed ?? 100)
+      : (snapshot.apiPercentUsed ?? 100);
   const percentText = Number.isInteger(percent) ? `${percent}` : percent.toFixed(1);
   const reset = snapshot.resetAt ?? "an unknown date";
+  const plan = snapshot.planName ? ` on the ${snapshot.planName} plan` : "";
+  const period = snapshot.includedUsagePeriod ? ` (${snapshot.includedUsagePeriod} pool)` : "";
   const parts = [
-    `Cursor included API usage is exhausted: You've used ${percentText}% of your included API usage` +
+    `Cursor included API usage is exhausted${plan}${period}: You've used ${percentText}% of your included API usage` +
       ` (limit ${dollars(snapshot.limitCents)}, remaining ${dollars(snapshot.remainingCents)}; resets ${reset}).`,
   ];
   const notices: string[] = [];

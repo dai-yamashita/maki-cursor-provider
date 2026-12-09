@@ -1,17 +1,19 @@
 /**
  * `aiserver.v1.AiService/AvailableModels`.
  *
- * The agent CLI's model picker reads this. `GetUsableModels` does not include
- * families that only exist here, such as GLM 5.3 Flash (`glm-5p3-flash`).
- * Field numbers match the CLI's `AvailableModelsRequest` / `AvailableModel` /
- * `ModelVariantConfig` descriptors.
+ * Current Cursor clients ask for JSON with the long-context / model-parameter
+ * flags. The protobuf decoder remains as a fallback for older servers.
  */
+import { resolveClientVersion } from "./client-version.ts";
+import { cursorApiBase, cursorHeaders } from "./cursor-http.ts";
 import { callCursorUnaryRpc } from "./proxy.ts";
 import type { AvailableModel, AvailableVariant, ModelParameter } from "./catalog.ts";
 
 const AVAILABLE_MODELS_PATH = "/aiserver.v1.AiService/AvailableModels";
 
 export async function fetchAvailableModels(apiKey: string): Promise<AvailableModel[]> {
+  const fromJson = await fetchAvailableModelsJson(apiKey);
+  if (fromJson.length > 0) return fromJson;
   try {
     const response = await callCursorUnaryRpc({
       accessToken: apiKey,
@@ -24,6 +26,130 @@ export async function fetchAvailableModels(apiKey: string): Promise<AvailableMod
   } catch {
     return [];
   }
+}
+
+export async function fetchAvailableModelsJson(apiKey: string): Promise<AvailableModel[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  timer.unref?.();
+  try {
+    const response = await fetch(
+      `${cursorApiBase().replace(/\/+$/, "")}${AVAILABLE_MODELS_PATH}`,
+      {
+        method: "POST",
+        headers: cursorHeaders(apiKey, resolveClientVersion()),
+        body: JSON.stringify({
+          includeLongContextModels: true,
+          useModelParameters: true,
+          useCloudAgentEffortModes: true,
+        }),
+        signal: controller.signal,
+        redirect: "manual",
+      },
+    );
+    if (!response.ok) return [];
+    return decodeAvailableModelsJson(await response.json());
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface RawParameterValue {
+  id?: unknown;
+  value?: unknown;
+}
+
+interface RawVariant {
+  displayName?: unknown;
+  parameterValues?: unknown;
+  isMaxMode?: unknown;
+  isDefaultNonMaxConfig?: unknown;
+}
+
+interface RawModel {
+  name?: unknown;
+  clientDisplayName?: unknown;
+  displayName?: unknown;
+  supportsAgent?: unknown;
+  chatOnly?: unknown;
+  contextTokenLimit?: unknown;
+  legacySlugs?: unknown;
+  variants?: unknown;
+}
+
+function stringOr(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function plainLabel(value: unknown): string {
+  return stringOr(value)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function decodeParameterValues(value: unknown): ModelParameter[] {
+  if (!Array.isArray(value)) return [];
+  const parameters: ModelParameter[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const parameter = item as RawParameterValue;
+    if (typeof parameter.id !== "string" || parameter.id === "") continue;
+    if (typeof parameter.value !== "string") continue;
+    parameters.push({ id: parameter.id, value: parameter.value });
+  }
+  return parameters;
+}
+
+function variantPriority(variant: RawVariant, parameters: ModelParameter[]): number {
+  if (variant.isDefaultNonMaxConfig === true) return 0;
+  if (!parameters.some((parameter) => parameter.id === "fast" && parameter.value === "true")) return 1;
+  return 2;
+}
+
+/** Current `AvailableModels` JSON (Cursor 2026.12). */
+export function decodeAvailableModelsJson(raw: unknown): AvailableModel[] {
+  const entries = (raw as { models?: unknown } | null)?.models;
+  if (!Array.isArray(entries)) return [];
+  const models: AvailableModel[] = [];
+  for (const item of entries) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as RawModel;
+    const name = stringOr(entry.name).trim();
+    if (!name) continue;
+    const displayName = plainLabel(entry.clientDisplayName) || plainLabel(entry.displayName) || name;
+    const rawVariants = Array.isArray(entry.variants) ? entry.variants : [];
+    const prepared = rawVariants
+      .filter((variant): variant is RawVariant => Boolean(variant) && typeof variant === "object")
+      .map((variant) => ({
+        variant,
+        parameters: decodeParameterValues(variant.parameterValues),
+      }))
+      .sort((a, b) => variantPriority(a.variant, a.parameters) - variantPriority(b.variant, b.parameters));
+    const variants: AvailableVariant[] = prepared.map(({ variant, parameters }) => ({
+      displayName: plainLabel(variant.displayName) || displayName,
+      variant: "",
+      legacy: "",
+      parameters,
+      maxMode: variant.isMaxMode === true,
+    }));
+    models.push({
+      name,
+      displayName,
+      supportsAgent: entry.supportsAgent !== false,
+      chatOnly: entry.chatOnly === true,
+      legacySlugs: Array.isArray(entry.legacySlugs)
+        ? entry.legacySlugs.filter((slug): slug is string => typeof slug === "string" && slug !== "")
+        : [],
+      variants,
+      ...(typeof entry.contextTokenLimit === "number" && Number.isFinite(entry.contextTokenLimit)
+        ? { contextWindow: entry.contextTokenLimit }
+        : {}),
+    });
+  }
+  return models;
 }
 
 export function availableModelsRequest(): Uint8Array {

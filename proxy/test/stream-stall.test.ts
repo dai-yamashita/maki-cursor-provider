@@ -288,7 +288,11 @@ function killBridgeChildren(): number {
   const out = execFileSync(
     "pgrep",
     ["-P", String(process.pid), "-f", "h2-bridge.mjs"],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      // macOS pgrep fails regex evaluation under some UTF-8 locales.
+      env: { ...process.env, LC_ALL: "C" },
+    },
   ).trim();
   const pids = out.split(/\s+/).filter(Boolean).map((pid) => Number(pid));
   assert.ok(pids.length > 0, "no h2-bridge child was running");

@@ -1,4 +1,4 @@
-min_maki_version = "0.7.0"
+min_maki_version = "0.7.2"
 providers = ["cursor"]
 
 [permissions]

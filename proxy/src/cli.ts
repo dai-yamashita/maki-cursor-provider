@@ -105,7 +105,12 @@ async function serve(): Promise<void> {
     await chmod(ready, 0o600);
   }
   const models = await getCursorModels(access);
-  replaceProxyModels(models.map((model) => ({ id: model.id, name: model.name })));
+  replaceProxyModels(models.map((model) => ({
+    id: model.id,
+    name: model.name,
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
+  })));
   // A hard usage cap must be known before the first run, or the first request
   // pays for an upstream round trip that is guaranteed to be rejected.
   await refreshCursorUsage(access);
@@ -185,11 +190,11 @@ async function models(): Promise<void> {
         headers: { authorization: `Bearer ${token}` },
       });
       if (response.ok) {
-        const ids = modelIds(await response.json());
-        if (ids.length > 0) {
+        const rows = modelRows(await response.json());
+        if (rows.length > 0) {
           console.log(JSON.stringify({
             object: "list",
-            data: ids.map((id) => ({ id })),
+            data: rows,
           }));
           return;
         }
@@ -202,18 +207,31 @@ async function models(): Promise<void> {
   process.exit(1);
 }
 
-function modelIds(body: unknown): string[] {
+function modelRows(body: unknown): Array<{
+  id: string;
+  context_window?: number;
+  max_output_tokens?: number;
+}> {
   if (!body || typeof body !== "object" || !("data" in body)) return [];
   const data = body.data;
   if (!Array.isArray(data)) return [];
-  const ids: string[] = [];
+  const rows: Array<{ id: string; context_window?: number; max_output_tokens?: number }> = [];
   for (const item of data) {
-    if (!item || typeof item !== "object" || !("id" in item)) continue;
-    const id = item.id;
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const id = record.id;
     if (typeof id !== "string" || id === "") continue;
-    ids.push(id);
+    rows.push({
+      id,
+      ...(typeof record.context_window === "number"
+        ? { context_window: record.context_window }
+        : {}),
+      ...(typeof record.max_output_tokens === "number"
+        ? { max_output_tokens: record.max_output_tokens }
+        : {}),
+    });
   }
-  return ids;
+  return rows;
 }
 
 async function nonce(): Promise<void> {

@@ -350,19 +350,19 @@ function M.setup(root)
 
   maki.provider.register({
     slug = "cursor",
-    display_name = "Cursor",
+    display_name = "Cursor (Grok Build)",
     codec = "openai",
     base_url = base_url(),
-    default_model = "composer-2.5",
+    default_model = "auto",
     family = "generic",
     accepts_arbitrary_models = true,
     max_output_tokens = 64000,
     context_window = 200000,
     docs = {
-      features = "Cursor subscription models. Maki runs the tools. The address above is a placeholder; each process listens on its own port.",
+      features = "Cursor subscription models, including the Grok models Cursor serves. Maki runs the tools. The address above is a placeholder; each process listens on its own port.",
       discovery_note = "Models come from the signed-in Cursor account. The list below is the offline fallback.",
     },
-    openai = { session_id = { header = "x-maki-session" } },
+    session_id = { headers = { "x-maki-session" } },
     models = {
       {
         prefixes = { "composer-2.5" },
@@ -400,7 +400,7 @@ function M.setup(root)
       return {
         base_url = base_url(),
         headers = {
-          Authorization = "Bearer " .. bound_token,
+          authorization = "Bearer " .. bound_token,
           ["x-maki-cursor-access"] = creds.access,
         },
       }
@@ -449,8 +449,8 @@ function M.setup(root)
         if type(model.id) == "string" and model.id ~= "" then
           rows[#rows + 1] = {
             id = model.id,
-            context_window = 200000,
-            max_output_tokens = 64000,
+            context_window = tonumber(model.context_window) or 200000,
+            max_output_tokens = tonumber(model.max_output_tokens) or 64000,
           }
         end
       end

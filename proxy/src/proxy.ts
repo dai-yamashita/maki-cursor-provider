@@ -86,7 +86,10 @@ import {
 import { resolveCursorModel } from "./catalog.ts";
 import {
   allowsModel,
+  applyPlanInfo,
   decodeCurrentPeriodUsage,
+  fetchCurrentPeriodUsage,
+  fetchPlanInfo,
   getUsageSnapshot,
   quotaMessage,
   setUsageSnapshot,
@@ -125,6 +128,8 @@ import {
   QUESTION_TOOL_NAME,
   type AskQuestionInteraction,
 } from "./ask-question.ts";
+import { resolveAgentUrlOr } from "./agent-url.ts";
+import { resolveClientVersion } from "./client-version.ts";
 import { proxyLog } from "./log.ts";
 
 const CURSOR_API_URL = process.env.CURSOR_API_URL ?? "https://api2.cursor.sh";
@@ -583,6 +588,7 @@ function spawnBridge(options: SpawnBridgeOptions): Bridge {
     url: options.url ?? CURSOR_API_URL,
     path: options.rpcPath,
     unary: options.unary ?? false,
+    clientVersion: resolveClientVersion(),
   });
   stdin.write(lpEncode(new TextEncoder().encode(config)));
 
@@ -797,7 +803,14 @@ export async function callCursorUnaryRpc(
 let proxyServer: http.Server | undefined;
 let proxyPort: number | undefined;
 let proxyAccessTokenProvider: (() => Promise<string>) | undefined;
-let proxyModels: Array<{ id: string; name: string }> = [];
+interface ProxyModel {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+let proxyModels: ProxyModel[] = [];
 let proxyToken = "";
 let bridgeSweepTimer: NodeJS.Timeout | undefined;
 
@@ -843,6 +856,23 @@ export async function refreshCursorUsage(accessToken: string): Promise<UsageSnap
   if (usageRefresh) return usageRefresh;
   usageRefresh = (async () => {
     try {
+      const json = await fetchCurrentPeriodUsage(accessToken);
+      if (json) {
+        const plan = await fetchPlanInfo(accessToken);
+        const snapshot = applyPlanInfo(json, plan);
+        setUsageSnapshot(snapshot);
+        proxyLog(
+          `cursor usage: api=${percentText(snapshot.apiPercentUsed)} ` +
+            `auto=${percentText(snapshot.autoPercentUsed)} ` +
+            `total=${percentText(snapshot.totalPercentUsed)} ` +
+            `plan=${snapshot.planName ?? "unknown"} ` +
+            `period=${snapshot.includedUsagePeriod ?? "unknown"} ` +
+            `limit=$${moneyText(snapshot.limitCents)} ` +
+            `remaining=$${moneyText(snapshot.remainingCents)} ` +
+            `reset=${snapshot.resetAt ?? "unknown"}`,
+        );
+        return snapshot;
+      }
       const response = await callCursorUnaryRpc({
         accessToken,
         rpcPath: "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
@@ -922,17 +952,21 @@ function quotaExceededResponse(message: string, stream: boolean): Response {
   });
 }
 
-function buildOpenAIModelList(models: ReadonlyArray<{ id: string; name: string }>): Array<{
+function buildOpenAIModelList(models: ReadonlyArray<ProxyModel>): Array<{
   id: string;
   object: "model";
   created: number;
   owned_by: string;
+  context_window?: number;
+  max_output_tokens?: number;
 }> {
   return models.map((model) => ({
     id: model.id,
     object: "model",
     created: 0,
     owned_by: "cursor",
+    ...(model.contextWindow ? { context_window: model.contextWindow } : {}),
+    ...(model.maxTokens ? { max_output_tokens: model.maxTokens } : {}),
   }));
 }
 
@@ -940,10 +974,12 @@ export function getProxyPort(): number | undefined {
   return proxyPort;
 }
 
-export function replaceProxyModels(models: ReadonlyArray<{ id: string; name: string }>): void {
+export function replaceProxyModels(models: ReadonlyArray<ProxyModel>): void {
   proxyModels = models.map((model) => ({
     id: model.id,
     name: model.name,
+    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
   }));
 }
 
@@ -1150,7 +1186,7 @@ async function proxyFetch(req: Request): Promise<Response> {
 
 export async function startProxy(
   getAccessToken: () => Promise<string>,
-  models: ReadonlyArray<{ id: string; name: string }> = [],
+  models: ReadonlyArray<ProxyModel> = [],
   listenPort = 0,
   token = "",
 ): Promise<number> {
@@ -1160,6 +1196,8 @@ export async function startProxy(
   proxyModels = models.map((model) => ({
     id: model.id,
     name: model.name,
+    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
   }));
   if (proxyServer && proxyPort) return proxyPort;
 
@@ -1349,8 +1387,11 @@ async function handleChatCompletion(
   );
   payload.mcpTools = mcpTools;
 
+  // Team and region-routed accounts need the host GetServerConfig names.
+  const agentUrl = await resolveAgentUrlOr(accessToken);
+
   if (body.stream === false) {
-    return handleNonStreamingResponse(payload, accessToken, modelId, storeConvKey);
+    return handleNonStreamingResponse(payload, accessToken, modelId, storeConvKey, agentUrl);
   }
   return handleStreamingResponse(
     payload,
@@ -1358,6 +1399,7 @@ async function handleChatCompletion(
     modelId,
     storeBridgeKey,
     storeConvKey,
+    agentUrl,
   );
 }
 
@@ -2906,10 +2948,12 @@ function createBridgeStreamResponse(
 function startBridge(
   accessToken: string,
   requestBytes: Uint8Array,
+  agentUrl: string,
 ): { bridge: Bridge; heartbeatTimer: NodeJS.Timeout } {
   const bridge = spawnBridge({
     accessToken,
     rpcPath: "/agent.v1.AgentService/Run",
+    url: agentUrl,
   });
   bridge.write(frameConnectMessage(requestBytes));
   const heartbeatTimer = setInterval(() => bridge.write(makeHeartbeatBytes()), 5_000);
@@ -2924,8 +2968,9 @@ function handleStreamingResponse(
   modelId: string,
   bridgeKey: string,
   convKey: string,
+  agentUrl: string,
 ): Response {
-  const { bridge, heartbeatTimer } = startBridge(accessToken, payload.requestBytes);
+  const { bridge, heartbeatTimer } = startBridge(accessToken, payload.requestBytes, agentUrl);
   return createBridgeStreamResponse(
     bridge, heartbeatTimer,
     payload.blobStore, payload.mcpTools, payload.cloudRule,
@@ -3073,6 +3118,7 @@ function handleNonStreamingResponse(
   accessToken: string,
   modelId: string,
   convKey: string,
+  agentUrl: string,
 ): Response {
   const completionId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 28)}`;
   const created = Math.floor(Date.now() / 1000);
@@ -3090,6 +3136,7 @@ function handleNonStreamingResponse(
           accessToken,
           convKey,
           abort.signal,
+          agentUrl,
         );
         const effectiveUpstream = upstreamError
           ? effectiveUpstreamFailure(upstreamError, accessToken, modelId)
@@ -3153,11 +3200,16 @@ async function collectFullResponse(
   accessToken: string,
   convKey: string,
   signal?: AbortSignal,
+  agentUrl?: string,
 ): Promise<CollectedResponse> {
   const { promise, resolve, reject } = Promise.withResolvers<CollectedResponse>();
   let fullText = "";
 
-  const { bridge, heartbeatTimer } = startBridge(accessToken, payload.requestBytes);
+  const { bridge, heartbeatTimer } = startBridge(
+    accessToken,
+    payload.requestBytes,
+    agentUrl ?? CURSOR_API_URL,
+  );
 
   // Connect's end-stream frame carries a server error after the last message.
   // Without recording it, a failed run looked like a clean "stop" with

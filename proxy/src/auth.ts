@@ -1,10 +1,17 @@
+import { cursorApiBase } from "./cursor-http.ts";
 import { generatePKCE } from "./pkce.ts";
 
-const CURSOR_LOGIN_URL = "https://cursor.com/loginDeepControl";
-const CURSOR_POLL_URL = "https://api2.cursor.sh/auth/poll";
-const CURSOR_REFRESH_URL =
-  process.env.CURSOR_REFRESH_URL ??
-  "https://api2.cursor.sh/auth/exchange_user_api_key";
+const CURSOR_LOGIN_URL = process.env.CURSOR_LOGIN_URL ?? "https://cursor.com/loginDeepControl";
+const CURSOR_OAUTH_CLIENT_ID =
+  process.env.CURSOR_OAUTH_CLIENT_ID ?? "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
+
+function pollUrl(): string {
+  return `${cursorApiBase()}/auth/poll`;
+}
+
+function oauthTokenUrl(): string {
+  return process.env.CURSOR_OAUTH_TOKEN_URL ?? `${cursorApiBase()}/oauth/token`;
+}
 
 const POLL_MAX_ATTEMPTS = 150;
 const POLL_BASE_DELAY = 1000;
@@ -52,7 +59,7 @@ export async function pollCursorAuth(
 
     try {
       const response = await fetch(
-        `${CURSOR_POLL_URL}?uuid=${uuid}&verifier=${verifier}`,
+        `${pollUrl()}?uuid=${uuid}&verifier=${verifier}`,
       );
 
       if (response.status === 404) {
@@ -89,29 +96,48 @@ export async function pollCursorAuth(
 export async function refreshCursorToken(
   refreshToken: string,
 ): Promise<CursorCredentials> {
-  const response = await fetch(CURSOR_REFRESH_URL, {
+  const response = await fetch(oauthTokenUrl(), {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${refreshToken}`,
       "Content-Type": "application/json",
+      "x-cursor-client-type": "cli",
     },
-    body: "{}",
+    body: JSON.stringify({
+      grant_type: "refresh_token",
+      client_id: CURSOR_OAUTH_CLIENT_ID,
+      refresh_token: refreshToken,
+    }),
   });
 
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Cursor token refresh failed: ${error}`);
-  }
-
-  const data = (await response.json()) as {
-    accessToken: string;
-    refreshToken: string;
+  const data = (await response.json().catch(() => ({}))) as {
+    access_token?: unknown;
+    refresh_token?: unknown;
+    shouldLogout?: unknown;
+    error?: unknown;
   };
 
+  if (!response.ok) {
+    throw new Error(
+      `Cursor token refresh failed: HTTP ${response.status}` +
+        (typeof data.error === "string" && data.error ? ` (${data.error})` : ""),
+    );
+  }
+  if (data.shouldLogout === true) {
+    throw new Error("Cursor ended the session; run `maki auth login cursor` again");
+  }
+  if (typeof data.access_token !== "string" || data.access_token === "") {
+    throw new Error("Cursor token refresh returned no access token; run `maki auth login cursor` again");
+  }
+
+  // The browser-login response carries no new refresh token. Cursor's IDE
+  // stores the new access token as both, so the next renewal uses it.
   return {
-    access: data.accessToken,
-    refresh: data.refreshToken || refreshToken,
-    expires: getTokenExpiry(data.accessToken),
+    access: data.access_token,
+    refresh:
+      typeof data.refresh_token === "string" && data.refresh_token !== ""
+        ? data.refresh_token
+        : data.access_token,
+    expires: getTokenExpiry(data.access_token),
   };
 }
 

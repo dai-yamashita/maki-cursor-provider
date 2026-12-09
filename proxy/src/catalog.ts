@@ -31,6 +31,8 @@ export interface AvailableModel {
   chatOnly: boolean;
   legacySlugs: string[];
   variants: AvailableVariant[];
+  /** From AvailableModels' contextTokenLimit, when the server reports it. */
+  contextWindow?: number;
 }
 
 export interface ResolvedModel {
@@ -125,23 +127,33 @@ function longestBasePrefix(pickerId: string): BaseModel | undefined {
   return best;
 }
 
-export function pickerRows(models: readonly AvailableModel[]): Array<{ id: string; name: string }> {
-  const rows: Array<{ id: string; name: string }> = [];
+export function pickerRows(models: readonly AvailableModel[]): Array<{
+  id: string;
+  name: string;
+  contextWindow?: number;
+}> {
+  const rows: Array<{ id: string; name: string; contextWindow?: number }> = [];
   const seen = new Set<string>();
-  const add = (id: string, name: string) => {
+  const add = (id: string, name: string, contextWindow?: number) => {
     const trimmed = id.trim();
     if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
-    rows.push({ id: trimmed, name: name.trim() || trimmed });
+    rows.push({ id: trimmed, name: name.trim() || trimmed, contextWindow });
   };
   for (const model of models) {
     if (!model.supportsAgent || model.chatOnly || model.name === "") continue;
-    add(model.name, model.displayName || model.name);
+    add(model.name, model.displayName || model.name, model.contextWindow);
     for (const variant of model.variants) {
-      if (variant.legacy) add(variant.legacy, variant.displayName || model.displayName || variant.legacy);
+      if (variant.legacy) {
+        add(
+          variant.legacy,
+          variant.displayName || model.displayName || variant.legacy,
+          model.contextWindow,
+        );
+      }
     }
     for (const slug of model.legacySlugs) {
-      add(slug, labelForSlug(model, slug));
+      add(slug, labelForSlug(model, slug), model.contextWindow);
     }
   }
   return rows;

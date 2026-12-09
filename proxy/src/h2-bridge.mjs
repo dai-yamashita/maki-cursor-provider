@@ -29,7 +29,7 @@ import fs from "node:fs";
 import http2 from "node:http2";
 import crypto from "node:crypto";
 
-const CURSOR_CLIENT_VERSION = "cli-2026.11.05-86047df";
+const FALLBACK_CLIENT_VERSION = "cli-2026.11.05-86047df";
 
 /** Write one length-prefixed message to stdout. */
 function writeMessage(data) {
@@ -142,7 +142,7 @@ const configBuf = await readMessage();
 if (!configBuf) process.exit(1);
 
 const config = JSON.parse(configBuf.toString("utf8"));
-const { accessToken, url, path: rpcPath, unary } = config;
+const { accessToken, url, path: rpcPath, unary, clientVersion } = config;
 
 const client = http2.connect(url || "https://api2.cursor.sh");
 
@@ -175,8 +175,10 @@ const headers = {
   te: "trailers",
   authorization: `Bearer ${accessToken}`,
   "x-ghost-mode": "true",
-  "x-cursor-client-version": CURSOR_CLIENT_VERSION,
+  "x-cursor-client-version": clientVersion || FALLBACK_CLIENT_VERSION,
   "x-cursor-client-type": "cli",
+  "x-cursor-client-app": "cli",
+  "x-cursor-app-domain": "agent",
   "x-request-id": crypto.randomUUID(),
 };
 if (!unary) {
