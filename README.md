@@ -8,11 +8,11 @@ The X Subscription / `XAI_API_KEY` を使う場合は、maki 標準の `xai` プ
 
 中のプロキシは Cursor の非公開エージェント API を呼びます。Cursor は、利用者のトークンでこの種の非公開エンドポイントを呼ぶ第三者ツールを利用規約に反すると説明しています。入れるかどうかは、このリポジトリを使う人の判断です。
 
-maki 0.7.2 以上と Node.js 22.6 以上が必要です。
+maki 0.7.2 以上（v0.8.2 で動作確認済み）と Node.js 22.6 以上が必要です。
 
 ## インストール
 
-`~/.config/maki/init.lua` に次を書きます。公式の maki 0.7 はパッケージの展開先を `maki.plugin_dir` に出さないので、`package.path` を渡します。
+`~/.config/maki/init.lua` に次を書きます。maki 0.8.2 もパッケージの展開先を `maki.plugin_dir` に出さないので、引き続き `package.path` を渡します。
 
 ```lua
 maki.pack.add({
@@ -101,7 +101,7 @@ node --experimental-strip-types --disable-warning=ExperimentalWarning --test --t
 maki auth status 2>&1 | grep -i 'cursor\|warning\|failed to load'
 ```
 
-- `unknown field 'session_id'` が出る場合は、maki が古いか、このパッケージが古い版です。maki 0.7.2 以上と最新のパッケージを使ってください。`plugin.toml` の `min_maki_version` は 0.7.2 です。
+- `unknown field 'session_id'` が出る場合は、maki が古いか、このパッケージが古い版です。maki 0.7.2 以上（v0.8.2 で確認）と最新のパッケージを使ってください。`plugin.toml` の `min_maki_version` は 0.7.2 です。
 - `--no-plugins` を付けないでください。このオプションは `init.lua` を読まないので、プラグインは登録されません。
 - パッケージがインストールされ、承認されているか確認します。`~/.local/share/maki/site/pack-approvals.json` に `maki-cursor-provider` があり、`providers` に `cursor` が入っている必要があります。
 - `maki models` に `cursor/` が出ないときは、`proxy.log` の `cursor usage` と `agent url` の行を見ます。Run だけが失敗する場合は `GetServerConfig` の接続先を確認してください。
