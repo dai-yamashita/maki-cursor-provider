@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import test from "node:test";
-import { refreshCursorToken } from "../src/auth.ts";
+import { generateCursorAuthParams, refreshCursorToken } from "../src/auth.ts";
 
 async function withServer(
   reply: (body: unknown, headers: http.IncomingHttpHeaders) => {
@@ -38,6 +38,19 @@ async function withServer(
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
+
+test("the browser login URL asks for the Grok Build CLI surface", async () => {
+  const params = await generateCursorAuthParams();
+  const url = new URL(params.loginUrl);
+  assert.equal(url.origin + url.pathname, "https://cursor.com/loginDeepControl");
+  assert.equal(url.searchParams.get("mode"), "login");
+  assert.equal(url.searchParams.get("redirectTarget"), "cli");
+  assert.equal(url.searchParams.get("surface"), "grok-build");
+  assert.equal(url.searchParams.get("supportsSelectedTeamLogin"), "true");
+  assert.equal(url.searchParams.get("uuid"), params.uuid);
+  assert.ok(params.challenge);
+  assert.ok(params.verifier);
+});
 
 test("browser-login refresh uses the refresh_token grant and the CLI client id", async () => {
   await withServer(

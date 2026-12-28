@@ -44,7 +44,8 @@ maki models | grep '^cursor/'
 既定は `cursor/auto` です。実際に使えるモデルはログイン中の Cursor アカウントから取得します。現在の例:
 
 - `cursor/auto`
-- `cursor/grok-4.7`, `cursor/grok-4.6`, `cursor/grok-4.5`
+- `cursor/grok-4.7`, `cursor/grok-4.7-xhigh-fast`
+- `cursor/grok-4.6`, `cursor/cursor-grok-4.6-xhigh-fast`
 - `cursor/composer-2.5`
 - `cursor/claude-opus-5`, `cursor/claude-fable-5`
 - `cursor/gpt-6.2-sol`, `cursor/gpt-6.2-astra`
@@ -105,5 +106,7 @@ maki auth status 2>&1 | grep -i 'cursor\|warning\|failed to load'
 - `--no-plugins` を付けないでください。このオプションは `init.lua` を読まないので、プラグインは登録されません。
 - パッケージがインストールされ、承認されているか確認します。`~/.local/share/maki/site/pack-approvals.json` に `maki-cursor-provider` があり、`providers` に `cursor` が入っている必要があります。
 - `maki models` に `cursor/` が出ないときは、`proxy.log` の `cursor usage` と `agent url` の行を見ます。Run だけが失敗する場合は `GetServerConfig` の接続先を確認してください。
-- トークンの更新に失敗したときは、`maki auth login cursor` をやり直してください。ブラウザログインの更新は `POST /oauth/token` を使います。Cursor 側でセッションが終了している（`shouldLogout`）と、再ログイン以外に復旧できません。
+- Run が `not_found` で失敗したときは、`maki models | grep '^cursor/'` で今使える ID を確認し、`cursor/grok-4.7` や `cursor/auto` に切り替えて再開できます。Grok 4.6 の picker ID は `cursor/cursor-grok-4.6-xhigh-fast` のように `cursor-grok-` で始まります。プロキシはその ID を Run にそのまま渡します。
+- トークンの更新に失敗したとき、または `unauthenticated` のときは、`maki auth login cursor` をやり直してください。ブラウザログインの更新は `POST /oauth/token` を使います。Cursor 側でセッションが終了している（`shouldLogout`）と、再ログイン以外に復旧できません。
+- 接続先やクライアント版を固定するときは `CURSOR_API_URL`、`CURSOR_AGENT_URL`、`CURSOR_CLIENT_VERSION`、`CURSOR_LOGIN_URL` を使います。
 - The X Subscription の Grok モデルを使いたい場合は、このパッケージではなく `maki auth login xai` を使います。

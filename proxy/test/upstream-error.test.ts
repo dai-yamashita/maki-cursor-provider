@@ -80,7 +80,7 @@ process.env.MAKI_CURSOR_CONVERSATIONS = conversationDir;
 process.env.MAKI_CURSOR_LOG = join(logDir, "proxy.log");
 delete process.env.CURSOR_PROXY_DEBUG;
 
-const { classifyConnectError, startProxy, stopProxy } = await import("../src/proxy.ts");
+const { classifyConnectError, connectErrorMessage, runModelIdFor, startProxy, stopProxy } = await import("../src/proxy.ts");
 
 after(async () => {
   const closed = once(upstream, "close").catch(() => undefined);
@@ -245,6 +245,35 @@ test("Connect codes map to the status that drives the client's retry policy", ()
     assert.equal(failure.code, code);
     assert.match(failure.message, new RegExp(`Connect error ${code}: boom`));
   }
+});
+
+test("Connect error details replace a generic Error message", () => {
+  assert.equal(
+    connectErrorMessage({
+      code: "not_found",
+      message: "Error",
+      details: [
+        {
+          type: "aiserver.v1.ErrorDetails",
+          debug: {
+            error: "ERROR_MODEL_NOT_FOUND",
+            details: { title: "Model not found", detail: "grok-4.6 is unavailable" },
+          },
+        },
+      ],
+    }),
+    "ERROR_MODEL_NOT_FOUND: Model not found: grok-4.6 is unavailable",
+  );
+  const failure = classifyConnectError("not_found", "ERROR_MODEL_NOT_FOUND");
+  assert.match(failure.message, /pick another cursor\/ model/);
+  const auth = classifyConnectError("unauthenticated", "ERROR_NOT_LOGGED_IN");
+  assert.match(auth.message, /maki auth login cursor/);
+});
+
+test("Run sends the picker slug and maps auto to default", () => {
+  assert.equal(runModelIdFor("auto"), "default");
+  assert.equal(runModelIdFor("cursor-grok-4.6-xhigh-fast"), "cursor-grok-4.6-xhigh-fast");
+  assert.equal(runModelIdFor("grok-4.7"), "grok-4.7");
 });
 
 // --- Streaming -------------------------------------------------------------------

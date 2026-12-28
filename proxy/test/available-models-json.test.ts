@@ -90,3 +90,108 @@ test("the base resolution uses the non-fast default variant", () => {
   assert.equal(high.parameters.find((parameter) => parameter.id === "reasoning_effort")?.value, "high");
   clearAvailableModels();
 });
+
+const GROK_46 = {
+  models: [
+    {
+      name: "grok-4.6",
+      clientDisplayName: "Grok 4.6",
+      supportsAgent: true,
+      contextTokenLimit: 256000,
+      variants: [
+        {
+          displayName: "Grok 4.6",
+          parameterValues: [
+            { id: "effort", value: "high" },
+            { id: "fast", value: "true" },
+          ],
+          isMaxMode: false,
+          isDefaultNonMaxConfig: true,
+          legacySlug: "cursor-grok-4.6-high-fast",
+          variantStringRepresentation: "grok-4.6[effort=high,fast=true]",
+        },
+        {
+          displayName: "Grok 4.6",
+          parameterValues: [
+            { id: "effort", value: "xhigh" },
+            { id: "fast", value: "true" },
+          ],
+          isMaxMode: false,
+          legacySlug: "cursor-grok-4.6-xhigh-fast",
+          variantStringRepresentation: "grok-4.6[effort=xhigh,fast=true]",
+        },
+      ],
+      legacySlugs: [
+        "cursor-grok-4.6-high-fast",
+        "cursor-grok-4.6-xhigh-fast",
+      ],
+    },
+  ],
+};
+
+test("Grok Build JSON keeps cursor-prefixed picker slugs and their parameters", () => {
+  const models = decodeAvailableModelsJson(GROK_46);
+  assert.equal(models[0]!.variants[0]!.legacy, "cursor-grok-4.6-high-fast");
+  assert.equal(models[0]!.variants[1]!.legacy, "cursor-grok-4.6-xhigh-fast");
+  assert.equal(
+    models[0]!.variants[1]!.variant,
+    "grok-4.6[effort=xhigh,fast=true]",
+  );
+  const rows = pickerRows(models).map((row) => row.id);
+  assert.ok(rows.includes("grok-4.6"));
+  assert.ok(rows.includes("cursor-grok-4.6-xhigh-fast"));
+
+  clearAvailableModels();
+  rememberAvailableModels(models);
+  assert.deepEqual(resolveCursorModel("cursor-grok-4.6-xhigh-fast"), {
+    modelId: "grok-4.6",
+    parameters: [
+      { id: "effort", value: "xhigh" },
+      { id: "fast", value: "true" },
+    ],
+    maxMode: false,
+  });
+  assert.deepEqual(resolveCursorModel("grok-4.6"), {
+    modelId: "grok-4.6",
+    parameters: [
+      { id: "effort", value: "high" },
+      { id: "fast", value: "true" },
+    ],
+    maxMode: false,
+  });
+  clearAvailableModels();
+});
+
+test("a cursor-prefixed slug still resolves when only the family slug list is present", () => {
+  const models = decodeAvailableModelsJson({
+    models: [
+      {
+        name: "grok-4.6",
+        clientDisplayName: "Grok 4.6",
+        supportsAgent: true,
+        variants: [
+          {
+            displayName: "Grok 4.6",
+            parameterValues: [
+              { id: "effort", value: "high" },
+              { id: "fast", value: "true" },
+            ],
+            isDefaultNonMaxConfig: true,
+          },
+        ],
+        legacySlugs: ["cursor-grok-4.6-xhigh-fast"],
+      },
+    ],
+  });
+  clearAvailableModels();
+  rememberAvailableModels(models);
+  assert.deepEqual(resolveCursorModel("cursor-grok-4.6-xhigh-fast"), {
+    modelId: "grok-4.6",
+    parameters: [
+      { id: "effort", value: "xhigh" },
+      { id: "fast", value: "true" },
+    ],
+    maxMode: false,
+  });
+  clearAvailableModels();
+});

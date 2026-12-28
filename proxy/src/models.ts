@@ -72,6 +72,7 @@ const FALLBACK_MODELS: CursorModel[] = [
 /**
  * Pseudo-model for Cursor's server-side Auto routing. Always exposed
  * alongside discovered models; the proxy maps it to Run modelId "default".
+ * Other picker ids are sent to Run as-is.
  */
 const AUTO_MODEL: CursorModel = {
   id: "auto",

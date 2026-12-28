@@ -829,20 +829,27 @@ export async function requestAccessToken(
   return fallback();
 }
 
-/** The wire model Cursor expects for a picker id (auto routes to "default"). */
+/** Family id used for quota checks (auto routes to "default"). */
 export function wireModelIdFor(modelId: string): string {
   if (modelId === "auto") return "default";
   return resolveCursorModel(modelId)?.modelId ?? modelId;
 }
 
-/** Log-friendly wire model + parameters, so a rejection can be reproduced. */
+/**
+ * Model id sent on Run. Grok Build accepts the picker slug itself
+ * (`cursor-grok-4.6-xhigh-fast`); remapping some families onto the bare
+ * family id plus parameters is rejected as ERROR_BAD_MODEL_NAME.
+ */
+export function runModelIdFor(modelId: string): string {
+  if (modelId === "auto") return "default";
+  return modelId;
+}
+
+/** Log-friendly Run model id, so a rejection can be reproduced. */
 function wireLogFor(modelId: string): string {
-  const resolved = modelId === "auto"
-    ? { modelId: "default", parameters: [] as Array<{ id: string; value: string }> }
-    : resolveCursorModel(modelId);
-  const wire = resolved?.modelId ?? modelId;
-  const params = (resolved?.parameters ?? []).map((p) => `${p.id}=${p.value}`).join(",") || "-";
-  return `wire=${wire} params=${params}`;
+  const wire = runModelIdFor(modelId);
+  const family = wireModelIdFor(modelId);
+  return family !== wire ? `wire=${wire} family=${family}` : `wire=${wire}`;
 }
 
 let usageRefresh: Promise<UsageSnapshot | null> | null = null;
@@ -1655,12 +1662,16 @@ function buildCursorRequest(
 
   // "auto" is the proxy's pseudo-model for Cursor's server-side Auto
   // routing; the Run API expects modelId "default" for it.
-  // A picker id from AvailableModels (glm-5p3-flash-high) is the family plus
-  // the effort parameters. GetUsableModels ids that are not in that catalogue
-  // pass through unchanged.
-  const picked = modelId === "auto"
-    ? { modelId: "default", parameters: [], maxMode: false }
-    : resolveCursorModel(modelId) ?? { modelId, parameters: [], maxMode: false };
+  // Grok Build Run accepts the picker slug (`cursor-grok-4.6-xhigh-fast`,
+  // `grok-4.7-high`). Sending the family id plus parameters is rejected for
+  // some current models as ERROR_BAD_MODEL_NAME, so the slug goes through
+  // unchanged and the catalogue is used only for maxMode and quota family.
+  const resolved = modelId === "auto" ? undefined : resolveCursorModel(modelId);
+  const picked = {
+    modelId: runModelIdFor(modelId),
+    parameters: [] as Array<{ id: string; value: string }>,
+    maxMode: resolved?.maxMode ?? false,
+  };
   const displayName = modelId === "auto" ? "Auto" : modelId;
   const requestedModel = create(RequestedModelSchema, {
     modelId: picked.modelId,
@@ -1743,13 +1754,63 @@ function errorTypeForStatus(status: number): string {
   }
 }
 
+function recoveryHint(code: string): string {
+  switch (code) {
+    case "unauthenticated":
+      return "run `maki auth login cursor`";
+    case "permission_denied":
+      return "run `maki auth login cursor` or check the signed-in Cursor team";
+    case "not_found":
+      return "pick another cursor/ model from `maki models`";
+    default:
+      return "";
+  }
+}
+
+/** Pull the real Cursor reason out of a Connect error's details payload. */
+export function connectErrorMessage(error: unknown): string {
+  if (!error || typeof error !== "object") return "Unknown error";
+  const record = error as { message?: unknown; details?: unknown };
+  const message =
+    typeof record.message === "string" && record.message.trim()
+      ? record.message.trim()
+      : "Unknown error";
+  const extras = connectErrorDetails(record.details);
+  if (extras.length === 0) return message;
+  if (message === "Error" || message === "Unknown error") return extras.join(": ");
+  if (extras.every((item) => message.includes(item))) return message;
+  return `${message} (${extras.join(": ")})`;
+}
+
+function connectErrorDetails(details: unknown): string[] {
+  if (!Array.isArray(details)) return [];
+  const extras: string[] = [];
+  for (const item of details) {
+    if (!item || typeof item !== "object") continue;
+    const debug = (item as { debug?: unknown }).debug;
+    if (debug && typeof debug === "object") {
+      const payload = debug as { error?: unknown; details?: unknown };
+      if (typeof payload.error === "string" && payload.error.trim()) {
+        extras.push(payload.error.trim());
+      }
+      if (payload.details && typeof payload.details === "object") {
+        const inner = payload.details as { title?: unknown; detail?: unknown };
+        if (typeof inner.title === "string" && inner.title.trim()) extras.push(inner.title.trim());
+        if (typeof inner.detail === "string" && inner.detail.trim()) extras.push(inner.detail.trim());
+      }
+    }
+  }
+  return [...new Set(extras)];
+}
+
 export function classifyConnectError(code: string, message: string): UpstreamFailure {
   const status = CONNECT_ERROR_STATUS[code] ?? 502;
+  const hint = recoveryHint(code);
   return {
     code,
     status,
     type: errorTypeForStatus(status),
-    message: `Connect error ${code}: ${message}`,
+    message: hint ? `Connect error ${code}: ${message}. ${hint}` : `Connect error ${code}: ${message}`,
   };
 }
 
@@ -1759,8 +1820,7 @@ function parseConnectEndStream(data: Uint8Array): UpstreamFailure | null {
     const error = payload?.error;
     if (!error) return null;
     const code = typeof error.code === "string" ? error.code : "unknown";
-    const message = typeof error.message === "string" ? error.message : "Unknown error";
-    return classifyConnectError(code, message);
+    return classifyConnectError(code, connectErrorMessage(error));
   } catch {
     return {
       code: "unknown",

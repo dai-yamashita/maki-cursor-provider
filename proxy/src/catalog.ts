@@ -5,8 +5,8 @@
  * the agent CLI, and the docs page after "show more models", read
  * `AvailableModels`. That response carries the current families (`glm-5p3-flash`,
  * display name "GLM 5.3 Flash") plus the legacy slugs for each effort.
- * A Run request for one of those slugs is the family id plus its parameters,
- * which is what the CLI sends.
+ * Quota checks still use the family id. Grok Build Run accepts the picker
+ * slug itself, including prefixed ids such as `cursor-grok-4.6-xhigh-fast`.
  */
 
 export interface ModelParameter {
@@ -114,14 +114,30 @@ export function resolveCursorModel(pickerId: string): ResolvedModel | undefined 
   };
 }
 
+function familyBoundaryOk(pickerId: string, start: number, name: string): boolean {
+  const end = start + name.length;
+  if (end === pickerId.length) return true;
+  return !/[a-z0-9]/.test(pickerId.charAt(end));
+}
+
+/** True when `name` is the picker id, a prefix, or an embedded family token. */
+function slugContainsFamily(pickerId: string, name: string): boolean {
+  if (pickerId.startsWith(name) && familyBoundaryOk(pickerId, 0, name)) return true;
+  const token = `-${name}`;
+  let from = 0;
+  while (from < pickerId.length) {
+    const at = pickerId.indexOf(token, from);
+    if (at < 0) return false;
+    if (familyBoundaryOk(pickerId, at + 1, name)) return true;
+    from = at + 1;
+  }
+  return false;
+}
+
 function longestBasePrefix(pickerId: string): BaseModel | undefined {
   let best: BaseModel | undefined;
   for (const base of baseModels.values()) {
-    if (!pickerId.startsWith(base.name)) continue;
-    if (pickerId.length !== base.name.length) {
-      const boundary = pickerId.charAt(base.name.length);
-      if (/[a-z0-9]/.test(boundary)) continue;
-    }
+    if (!slugContainsFamily(pickerId, base.name)) continue;
     if (!best || base.name.length > best.name.length) best = base;
   }
   return best;
@@ -198,5 +214,9 @@ function parametersForLegacySlug(
 
 function suffixAfter(name: string, slug: string): string {
   const prefix = `${name}-`;
-  return slug.startsWith(prefix) ? slug.slice(prefix.length) : "";
+  if (slug.startsWith(prefix)) return slug.slice(prefix.length);
+  // Grok Build picker slugs can prefix the family, e.g. cursor-grok-4.6-xhigh-fast.
+  const embedded = `-${name}-`;
+  const at = slug.indexOf(embedded);
+  return at >= 0 ? slug.slice(at + embedded.length) : "";
 }

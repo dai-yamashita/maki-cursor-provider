@@ -41,6 +41,8 @@ export async function generateCursorAuthParams(): Promise<CursorAuthParams> {
     uuid,
     mode: "login",
     redirectTarget: "cli",
+    surface: "grok-build",
+    supportsSelectedTeamLogin: "true",
   });
 
   const loginUrl = `${CURSOR_LOGIN_URL}?${params.toString()}`;

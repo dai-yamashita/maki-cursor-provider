@@ -66,6 +66,8 @@ interface RawVariant {
   parameterValues?: unknown;
   isMaxMode?: unknown;
   isDefaultNonMaxConfig?: unknown;
+  legacySlug?: unknown;
+  variantStringRepresentation?: unknown;
 }
 
 interface RawModel {
@@ -130,8 +132,8 @@ export function decodeAvailableModelsJson(raw: unknown): AvailableModel[] {
       .sort((a, b) => variantPriority(a.variant, a.parameters) - variantPriority(b.variant, b.parameters));
     const variants: AvailableVariant[] = prepared.map(({ variant, parameters }) => ({
       displayName: plainLabel(variant.displayName) || displayName,
-      variant: "",
-      legacy: "",
+      variant: stringOr(variant.variantStringRepresentation).trim(),
+      legacy: stringOr(variant.legacySlug).trim(),
       parameters,
       maxMode: variant.isMaxMode === true,
     }));
