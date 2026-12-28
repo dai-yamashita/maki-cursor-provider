@@ -44,14 +44,14 @@ maki models | grep '^cursor/'
 既定は `cursor/auto` です。実際に使えるモデルはログイン中の Cursor アカウントから取得します。現在の例:
 
 - `cursor/auto`
-- `cursor/grok-4.7`, `cursor/grok-4.7-xhigh-fast`
+- `cursor/grok-4.7`, `cursor/grok-4.7-xhigh-fast`, `cursor/grok-4.7-xhigh-fast-500k`
 - `cursor/grok-4.6`, `cursor/cursor-grok-4.6-xhigh-fast`
 - `cursor/composer-2.5`
-- `cursor/claude-opus-5`, `cursor/claude-fable-5`
+- `cursor/claude-opus-5`, `cursor/claude-opus-5-high-fast-1m`, `cursor/claude-fable-5`
 - `cursor/gpt-6.2-sol`, `cursor/gpt-6.2-astra`
 - `cursor/gemini-4-neon`, `cursor/kimi-k3`, `cursor/glm-5p3`, `cursor/deepseek-v41-flash-1017`
 
-モデル一覧が取れないときだけ、パッケージ内のフォールバック一覧を使います。
+既定は短い context です。Grok 4.7 の 500k や Claude / GPT などの 1m は、`-500k` / `-1m` の ID を選んだときだけ使います。モデル一覧が取れないときだけ、パッケージ内のフォールバック一覧を使います。長文脈の行は live カタログがあるときだけ出ます。
 
 Cursor のトークンは maki のプラグイン認証ストア（state ディレクトリの `auth/plugins/cursor.json`）だけに置きます。パッケージのチェックアウトにも、プロキシの state ディレクトリにも置きません。古い `credentials.json` は初回に一度だけ取り込み、取り込み後に削除します。会話の記録は state ディレクトリの `maki-cursor-provider/` に置くので、パッケージを更新しても消えません。
 
@@ -106,7 +106,7 @@ maki auth status 2>&1 | grep -i 'cursor\|warning\|failed to load'
 - `--no-plugins` を付けないでください。このオプションは `init.lua` を読まないので、プラグインは登録されません。
 - パッケージがインストールされ、承認されているか確認します。`~/.local/share/maki/site/pack-approvals.json` に `maki-cursor-provider` があり、`providers` に `cursor` が入っている必要があります。
 - `maki models` に `cursor/` が出ないときは、`proxy.log` の `cursor usage` と `agent url` の行を見ます。Run だけが失敗する場合は `GetServerConfig` の接続先を確認してください。
-- Run が `not_found` で失敗したときは、`maki models | grep '^cursor/'` で今使える ID を確認し、`cursor/grok-4.7` や `cursor/auto` に切り替えて再開できます。Grok 4.6 の picker ID は `cursor/cursor-grok-4.6-xhigh-fast` のように `cursor-grok-` で始まります。プロキシはその ID を Run にそのまま渡します。
+- Run が `not_found` で失敗したときは、`maki models | grep '^cursor/'` で今使える ID を確認し、`cursor/grok-4.7` や `cursor/auto` に切り替えて再開できます。Grok 4.6 の picker ID は `cursor/cursor-grok-4.6-xhigh-fast` のように `cursor-grok-` で始まります。短い context の picker ID は Run にそのまま渡します。`cursor/grok-4.7-xhigh-fast-500k` のような長文脈 ID は、公式 slug と `context=500k` に写してから送ります。
 - トークンの更新に失敗したとき、または `unauthenticated` のときは、`maki auth login cursor` をやり直してください。ブラウザログインの更新は `POST /oauth/token` を使います。Cursor 側でセッションが終了している（`shouldLogout`）と、再ログイン以外に復旧できません。
 - 接続先やクライアント版を固定するときは `CURSOR_API_URL`、`CURSOR_AGENT_URL`、`CURSOR_CLIENT_VERSION`、`CURSOR_LOGIN_URL` を使います。
 - The X Subscription の Grok モデルを使いたい場合は、このパッケージではなく `maki auth login xai` を使います。

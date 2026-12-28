@@ -66,6 +66,7 @@ interface RawVariant {
   parameterValues?: unknown;
   isMaxMode?: unknown;
   isDefaultNonMaxConfig?: unknown;
+  isDefaultMaxConfig?: unknown;
   legacySlug?: unknown;
   variantStringRepresentation?: unknown;
 }
@@ -77,6 +78,7 @@ interface RawModel {
   supportsAgent?: unknown;
   chatOnly?: unknown;
   contextTokenLimit?: unknown;
+  contextTokenLimitForMaxMode?: unknown;
   legacySlugs?: unknown;
   variants?: unknown;
 }
@@ -136,6 +138,7 @@ export function decodeAvailableModelsJson(raw: unknown): AvailableModel[] {
       legacy: stringOr(variant.legacySlug).trim(),
       parameters,
       maxMode: variant.isMaxMode === true,
+      defaultMax: variant.isDefaultMaxConfig === true,
     }));
     models.push({
       name,
@@ -148,6 +151,10 @@ export function decodeAvailableModelsJson(raw: unknown): AvailableModel[] {
       variants,
       ...(typeof entry.contextTokenLimit === "number" && Number.isFinite(entry.contextTokenLimit)
         ? { contextWindow: entry.contextTokenLimit }
+        : {}),
+      ...(typeof entry.contextTokenLimitForMaxMode === "number" &&
+      Number.isFinite(entry.contextTokenLimitForMaxMode)
+        ? { maxContextWindow: entry.contextTokenLimitForMaxMode }
         : {}),
     });
   }
@@ -190,7 +197,9 @@ function decodeModel(payload: Uint8Array): AvailableModel | null {
     else if (field.number === 5 && field.bool !== undefined) {
       model.supportsAgent = field.bool;
       sawAgent = true;
-    } else if (field.number === 17 && field.bytes) model.displayName = text(field.bytes);
+    } else if (field.number === 15 && field.int !== undefined) model.contextWindow = field.int;
+    else if (field.number === 16 && field.int !== undefined) model.maxContextWindow = field.int;
+    else if (field.number === 17 && field.bytes) model.displayName = text(field.bytes);
     else if (field.number === 30 && field.bytes) {
       const variant = decodeVariant(field.bytes);
       if (variant) model.variants.push(variant);
@@ -219,6 +228,7 @@ function decodeVariant(payload: Uint8Array): AvailableVariant | null {
       if (parameter) variant.parameters.push(parameter);
     } else if (field.number === 2 && field.bytes) variant.displayName = text(field.bytes);
     else if (field.number === 3 && field.bool !== undefined) variant.maxMode = field.bool;
+    else if (field.number === 4 && field.bool !== undefined) variant.defaultMax = field.bool;
     else if (field.number === 9 && field.bytes) variant.variant = text(field.bytes);
     else if (field.number === 11 && field.bytes) variant.legacy = text(field.bytes);
   }
@@ -240,6 +250,7 @@ function decodeParameter(payload: Uint8Array): ModelParameter | null {
 interface Field {
   number: number;
   bool?: boolean;
+  int?: number;
   bytes?: Uint8Array;
 }
 
@@ -254,7 +265,11 @@ function readFields(payload: Uint8Array): Field[] {
     if (wire === 0) {
       const body = readVarint(payload, offset);
       offset = body.next;
-      fields.push({ number, bool: body.value === 1n });
+      fields.push({
+        number,
+        bool: body.value === 1n,
+        int: Number(body.value),
+      });
     } else if (wire === 2) {
       const length = readVarint(payload, offset);
       offset = length.next;

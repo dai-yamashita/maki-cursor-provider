@@ -7,7 +7,12 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { z } from "zod";
 import { resolveAgentUrlOr } from "./agent-url.ts";
 import { fetchAvailableModels } from "./available-models.ts";
-import { pickerRows, rememberAvailableModels, clearAvailableModels } from "./catalog.ts";
+import {
+  pickerRows,
+  rememberAvailableModels,
+  clearAvailableModels,
+  type AvailableModel,
+} from "./catalog.ts";
 import { callCursorUnaryRpc } from "./proxy.ts";
 import { proxyLog } from "./log.ts";
 import {
@@ -72,7 +77,8 @@ const FALLBACK_MODELS: CursorModel[] = [
 /**
  * Pseudo-model for Cursor's server-side Auto routing. Always exposed
  * alongside discovered models; the proxy maps it to Run modelId "default".
- * Other picker ids are sent to Run as-is.
+ * Short-context picker ids are sent to Run as-is. Long-context ids
+ * (`...-500k`, `...-1m`) are remapped onto the matching official slug.
  */
 const AUTO_MODEL: CursorModel = {
   id: "auto",
@@ -131,9 +137,34 @@ export async function getCursorModels(
     : hasCatalogue
       ? []
       : FALLBACK_MODELS;
-  const byId = new Map(base.map((model) => [model.id, model]));
-  for (const row of pickerRows(available)) {
-    if (byId.has(row.id)) continue;
+  const models = mergeAvailableModels(base, available);
+  const merged = models.some((model) => model.id === AUTO_MODEL.id)
+    ? models
+    : [AUTO_MODEL, ...models];
+  // A failed catalogue fetch must not be cached: the next list call retries.
+  if (!hasCatalogue) return merged;
+  cachedModels = merged;
+  return cachedModels;
+}
+
+/**
+ * Merge GetUsableModels ids with AvailableModels picker rows.
+ * Picker windows win over the family default so a `-500k` / `-1m` row is not
+ * rewritten to the short context.
+ */
+export function mergeAvailableModels(
+  discovered: readonly CursorModel[],
+  available: readonly AvailableModel[],
+): CursorModel[] {
+  const byId = new Map(discovered.map((model) => [model.id, { ...model }]));
+  const picker = pickerRows(available);
+  const pickerById = new Map(picker.map((row) => [row.id, row]));
+  for (const row of picker) {
+    const existing = byId.get(row.id);
+    if (existing) {
+      if (row.contextWindow) existing.contextWindow = row.contextWindow;
+      continue;
+    }
     byId.set(row.id, {
       id: row.id,
       name: row.name,
@@ -143,24 +174,24 @@ export async function getCursorModels(
     });
   }
   // GetUsableModels gives the runnable flat ids but no window; the catalogue
-  // reports it per family. Apply the longest matching family.
+  // reports it per family. Apply the longest matching family only when the
+  // picker did not already set a window for that id.
   const families = [...available]
     .filter((model) => model.contextWindow !== undefined)
     .sort((a, b) => b.name.length - a.name.length);
   for (const model of byId.values()) {
+    if (pickerById.get(model.id)?.contextWindow) continue;
+    if (hasLongContextSuffix(model.id)) continue;
     const family = families.find(
       (candidate) => model.id === candidate.name || model.id.startsWith(`${candidate.name}-`),
     );
     if (family?.contextWindow) model.contextWindow = family.contextWindow;
   }
-  const models = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
-  const merged = models.some((model) => model.id === AUTO_MODEL.id)
-    ? models
-    : [AUTO_MODEL, ...models];
-  // A failed catalogue fetch must not be cached: the next list call retries.
-  if (!hasCatalogue) return merged;
-  cachedModels = merged;
-  return cachedModels;
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function hasLongContextSuffix(id: string): boolean {
+  return /-(?:\d+(?:\.\d+)?[km])$/i.test(id);
 }
 
 /** @internal Test-only. */

@@ -274,6 +274,9 @@ test("Run sends the picker slug and maps auto to default", () => {
   assert.equal(runModelIdFor("auto"), "default");
   assert.equal(runModelIdFor("cursor-grok-4.6-xhigh-fast"), "cursor-grok-4.6-xhigh-fast");
   assert.equal(runModelIdFor("grok-4.7"), "grok-4.7");
+  assert.equal(runModelIdFor("grok-4.7-xhigh-fast"), "grok-4.7-xhigh-fast");
+  assert.equal(runModelIdFor("grok-4.7-xhigh-fast-500k"), "grok-4.7-xhigh-fast");
+  assert.equal(runModelIdFor("claude-opus-5-high-fast-1m"), "claude-opus-5-high-fast");
 });
 
 // --- Streaming -------------------------------------------------------------------

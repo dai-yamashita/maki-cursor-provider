@@ -83,7 +83,7 @@ import {
   type KvServerMessage,
   type McpToolDefinition,
 } from "./proto/agent_pb.ts";
-import { resolveCursorModel } from "./catalog.ts";
+import { resolveCursorModel, runSelectionFor } from "./catalog.ts";
 import {
   allowsModel,
   applyPlanInfo,
@@ -839,17 +839,23 @@ export function wireModelIdFor(modelId: string): string {
  * Model id sent on Run. Grok Build accepts the picker slug itself
  * (`cursor-grok-4.6-xhigh-fast`); remapping some families onto the bare
  * family id plus parameters is rejected as ERROR_BAD_MODEL_NAME.
+ * Long-context picker ids (`...-500k`, `...-1m`) are not official slugs, so
+ * they map onto the matching short slug.
  */
 export function runModelIdFor(modelId: string): string {
-  if (modelId === "auto") return "default";
-  return modelId;
+  return runSelectionFor(modelId).modelId;
 }
 
 /** Log-friendly Run model id, so a rejection can be reproduced. */
 function wireLogFor(modelId: string): string {
-  const wire = runModelIdFor(modelId);
+  const selection = runSelectionFor(modelId);
   const family = wireModelIdFor(modelId);
-  return family !== wire ? `wire=${wire} family=${family}` : `wire=${wire}`;
+  const context = selection.parameters.find((parameter) => parameter.id === "context")?.value;
+  const parts = [`wire=${selection.modelId}`];
+  if (family !== selection.modelId) parts.push(`family=${family}`);
+  if (context) parts.push(`context=${context}`);
+  if (selection.maxMode) parts.push("maxMode=true");
+  return parts.join(" ");
 }
 
 let usageRefresh: Promise<UsageSnapshot | null> | null = null;
@@ -1664,14 +1670,10 @@ function buildCursorRequest(
   // routing; the Run API expects modelId "default" for it.
   // Grok Build Run accepts the picker slug (`cursor-grok-4.6-xhigh-fast`,
   // `grok-4.7-high`). Sending the family id plus parameters is rejected for
-  // some current models as ERROR_BAD_MODEL_NAME, so the slug goes through
-  // unchanged and the catalogue is used only for maxMode and quota family.
-  const resolved = modelId === "auto" ? undefined : resolveCursorModel(modelId);
-  const picked = {
-    modelId: runModelIdFor(modelId),
-    parameters: [] as Array<{ id: string; value: string }>,
-    maxMode: resolved?.maxMode ?? false,
-  };
+  // some current models as ERROR_BAD_MODEL_NAME, so short-context ids keep
+  // the slug and empty parameters. Long-context ids are remapped onto that
+  // slug plus the variant parameters and maxMode.
+  const picked = runSelectionFor(modelId);
   const displayName = modelId === "auto" ? "Auto" : modelId;
   const requestedModel = create(RequestedModelSchema, {
     modelId: picked.modelId,

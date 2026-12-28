@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { decodeAvailableModels } from "../src/available-models.ts";
-import { clearAvailableModels, pickerRows, rememberAvailableModels, resolveCursorModel } from "../src/catalog.ts";
+import {
+  clearAvailableModels,
+  pickerRows,
+  rememberAvailableModels,
+  resolveCursorModel,
+  runSelectionFor,
+} from "../src/catalog.ts";
 
 function varint(value: number): number[] {
   const bytes: number[] = [];
@@ -29,6 +35,10 @@ function msg(number: number, body: number[]): number[] {
 
 function bool(number: number, value: boolean): number[] {
   return field(number, 0, [value ? 1 : 0]);
+}
+
+function int(number: number, value: number): number[] {
+  return field(number, 0, varint(value));
 }
 
 interface FixtureModel {
@@ -184,6 +194,70 @@ test("an unknown suffix resolves through the longest base prefix", () => {
     modelId: "glm-5p3-flash",
     parameters: [{ id: "reasoning", value: "xhigh" }],
     maxMode: false,
+  });
+  clearAvailableModels();
+});
+
+function grok47LongPayload(): Uint8Array {
+  const parameter = (id: string, value: string) => msg(1, [...str(1, id), ...str(2, value)]);
+  const variant = (
+    displayName: string,
+    context: string,
+    effort: string,
+    maxMode: boolean,
+    defaultMax: boolean,
+    legacy: string,
+  ) => [
+    ...parameter("context", context),
+    ...parameter("reasoning_effort", effort),
+    ...parameter("fast", "true"),
+    ...str(2, displayName),
+    ...bool(3, maxMode),
+    ...(defaultMax ? bool(4, true) : []),
+    ...str(9, `grok-4.7[context=${context},reasoning_effort=${effort},fast=true]`),
+    ...str(11, legacy),
+  ];
+  const model = [
+    ...str(1, "grok-4.7"),
+    ...bool(5, true),
+    ...int(15, 256000),
+    ...int(16, 500000),
+    ...str(17, "Grok 4.7"),
+    ...msg(30, variant("Grok 4.7 Extra High Fast", "500k", "xhigh", true, false, "grok-4.7-xhigh-fast")),
+    ...msg(30, variant("Grok 4.7 Extra High Fast", "256k", "xhigh", false, false, "grok-4.7-xhigh-fast")),
+    ...msg(30, variant("Grok 4.7 High Fast", "500k", "high", true, true, "grok-4.7-high-fast")),
+    ...msg(30, variant("Grok 4.7 High Fast", "256k", "high", false, false, "grok-4.7-high-fast")),
+    ...str(36, "grok-4.7-xhigh-fast"),
+    ...str(36, "grok-4.7-high-fast"),
+  ];
+  return Uint8Array.from(msg(2, model));
+}
+
+test("protobuf AvailableModels reads 256k/500k windows and keeps the short slug", () => {
+  const decoded = decodeAvailableModels(grok47LongPayload());
+  assert.equal(decoded[0]?.contextWindow, 256000);
+  assert.equal(decoded[0]?.maxContextWindow, 500000);
+  assert.equal(decoded[0]?.variants[0]?.maxMode, true);
+  assert.equal(decoded[0]?.variants[2]?.defaultMax, true);
+
+  const rows = pickerRows(decoded);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  assert.equal(byId.get("grok-4.7-xhigh-fast")?.contextWindow, 256000);
+  assert.equal(byId.get("grok-4.7-xhigh-fast-500k")?.contextWindow, 500000);
+  assert.equal(byId.get("grok-4.7-500k")?.contextWindow, 500000);
+
+  clearAvailableModels();
+  rememberAvailableModels(decoded);
+  assert.equal(resolveCursorModel("grok-4.7-xhigh-fast")?.parameters.find((item) => item.id === "context")?.value, "256k");
+  assert.equal(resolveCursorModel("grok-4.7-xhigh-fast")?.maxMode, false);
+  assert.deepEqual(runSelectionFor("grok-4.7-xhigh-fast-500k"), {
+    modelId: "grok-4.7-xhigh-fast",
+    parameters: [
+      { id: "context", value: "500k" },
+      { id: "reasoning_effort", value: "xhigh" },
+      { id: "fast", value: "true" },
+    ],
+    maxMode: true,
   });
   clearAvailableModels();
 });
